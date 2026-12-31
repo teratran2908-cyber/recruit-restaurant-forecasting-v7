@@ -23,7 +23,7 @@ Tài liệu này hướng dẫn chi tiết cách cài đặt, nạp dữ liệu 
 
 ### Bước 1: Tải mã nguồn từ GitHub
 ```bash
-git clone <URL_REPO_GITHUB_CUA_BAN>
+git clone https://github.com/teratran2908-cyber/recruit-restaurant-forecasting.git
 cd recruit-restaurant-forecasting
 ```
 
