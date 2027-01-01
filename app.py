@@ -116,22 +116,32 @@ def plain(text):
     return "".join(c for c in text if unicodedata.category(c) != "Mn")
 
 
-INTENTS = {"order": ["nhap", "nguyen lieu", "suat", "hang"], "staff": ["nguoi", "nhan vien", "ca truc", "xep ca", "nhan su"],
-           "guests": ["khach", "dong", "vang"], "risk": ["rui ro", "kho doan", "chac"]}
-GENRE_WORDS = {"izakaya": "Izakaya", "cafe": "Cafe/Sweets", "ca phe": "Cafe/Sweets", "italia": "Italian/French",
-               "phap": "Italian/French", "nhat": "Japanese food", "bar": "Bar/Cocktail"}
-DAY_WORDS = {"thu hai": 0, "thu 2": 0, "thu ba": 1, "thu 3": 1, "thu tu": 2, "thu 4": 2, "thu nam": 3, "thu 5": 3,
-             "thu sau": 4, "thu 6": 4, "thu bay": 5, "thu 7": 5, "chu nhat": 6}
+INTENTS = {"order": ["nhập", "nguyên liệu", "suất"], "staff": ["người", "nhân viên", "ca trực", "xếp ca", "nhân sự"],
+           "guests": ["khách", "đông", "vắng"], "risk": ["rủi ro", "khó đoán", "chắc"]}
+# Dùng cả cụm "quán nhật", "món pháp"... để không nhầm với "chủ nhật", "đông nhất", "giải pháp".
+GENRE_WORDS = {"izakaya": "Izakaya", "cafe": "Cafe/Sweets", "cà phê": "Cafe/Sweets", "italia": "Italian/French",
+               "italian": "Italian/French", "french": "Italian/French", "dining bar": "Dining bar",
+               "bar": "Bar/Cocktail", "cocktail": "Bar/Cocktail",
+               **{f"{w} {c}": g for w in ["quán", "món", "đồ"]
+                  for c, g in [("ý", "Italian/French"), ("pháp", "Italian/French"), ("nhật", "Japanese food")]}}
+DAY_WORDS = {"thứ hai": 0, "thứ 2": 0, "thứ ba": 1, "thứ 3": 1, "thứ tư": 2, "thứ 4": 2, "thứ năm": 3, "thứ 5": 3,
+             "thứ sáu": 4, "thứ 6": 4, "thứ bảy": 5, "thứ 7": 5, "chủ nhật": 6}
 
 
 def has(text, word):
     return re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text) is not None
 
 
+def mentions(query, word):
+    """So khớp có dấu; chỉ bỏ dấu khi cả câu được gõ không dấu."""
+    q = unicodedata.normalize("NFC", query.lower())
+    return has(q, word) or (q == plain(q) and has(q, plain(word)))
+
+
 def parse(query, current_day, current_store):
     """Trả về (ý định, ngày, danh sách quán, ghi chú)."""
     t, notes = plain(query), []
-    intents = [k for k, words in INTENTS.items() if any(has(t, w) for w in words)]
+    intents = [k for k, words in INTENTS.items() if any(mentions(query, w) for w in words)]
     dates = sorted(data.date.dt.date.unique())
     target = current_day
     m = re.search(r"(?<!\d)(\d{1,2})/(\d{1,2})(?:/(\d{4}))?", t)
@@ -140,14 +150,14 @@ def parse(query, current_day, current_store):
         if not found:
             return intents, None, [], [f"Ngày {m[0]} nằm ngoài kỳ {dates[0]:%d/%m/%Y} – {dates[-1]:%d/%m/%Y}."]
         target = found[0]
-    elif has(t, "ngay mai"):
+    elif mentions(query, "ngày mai"):
         later = [d for d in dates if d > current_day]
         if not later:
             return intents, None, [], ["Đây là ngày cuối của kỳ dữ liệu, không có ngày mai."]
         target = later[0]
     else:
         for word, weekday in DAY_WORDS.items():
-            if has(t, word):
+            if mentions(query, word):
                 found = [d for d in dates if d >= current_day and d.weekday() == weekday]
                 if not found:
                     return intents, None, [], ["Không còn ngày đó trong kỳ dữ liệu."]
@@ -155,7 +165,7 @@ def parse(query, current_day, current_store):
                 break
     ids = [x for x in info.index if x[-6:].lower() in t]
     if not ids:
-        genre = next((g for w, g in GENRE_WORDS.items() if has(t, w)), None)
+        genre = next((g for w, g in GENRE_WORDS.items() if mentions(query, w)), None)
         if genre:
             ids = [x for x in info.index if info.loc[x].air_genre_name == genre and x in set(data.air_store_id)]
             if not ids:
@@ -226,7 +236,7 @@ with tab_ask:
                 if "risk" in intents:
                     found["Khó đoán"] = np.where(found.high_risk, "Có", "Không")
                     columns.append("Khó đoán")
-                if has(plain(query), "vang"):
+                if mentions(query, "vắng"):
                     found = found.sort_values("p50_guests")
                 elif "risk" in intents:
                     found = found.sort_values(["high_risk", "p50_guests"], ascending=False)
