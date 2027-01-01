@@ -43,28 +43,32 @@ Từ khóa nhận được: *khách, đông, vắng* · *nhập, suất, nguyên
 Số người xếp ca và các bảng ở tab Đánh giá giữ theo giả định lúc chạy pipeline.
 
 ## 3. Chạy với dữ liệu thật
-1. Tải thư mục dữ liệu từ Google Drive về, giải nén vào `data/`. Cần các file:
-   `air_visit_data.csv`, `air_reserve.csv`, `hpg_reserve.csv`, `store_id_relation.csv`,
-   `air_store_info.csv`, `hpg_store_info.csv`, `date_info.csv`, và `quan_thoi_tiet.csv` (thời tiết 45 quán).
-2. Cài thư viện cho pipeline và chạy:
-```bash
-pip install -r requirements-pipeline.txt
-python pipeline/run.py --data data
-```
-   Thời gian tùy máy, có thể lâu. Muốn thử trước thì thêm `--fast` (số kém chính xác hơn).
-3. Kết quả nằm trong `outputs_real/`. Chạy lại `streamlit run app.py`, app tự dùng thư mục này.
+### Cách dễ nhất: tải file thẳng vào app (trên máy của bạn)
+1. Tải code về (GitHub: **Code → Download ZIP**, rồi giải nén).
+2. Windows: bấm đúp `chay_app.bat` (cần cài Python trước; lần đầu tải thư viện nên lâu).
+   macOS/Linux: `pip install -r requirements.txt -r requirements-pipeline.txt` rồi `streamlit run app.py`.
+3. Ở thanh bên, bấm **Upload** và chọn cùng lúc các file, để nguyên `.zip`:
+   `air_visit_data`, `air_reserve`, `hpg_reserve`, `store_id_relation`, `air_store_info`, `date_info`
+   (`hpg_store_info` có cũng được; không cần `sample_submission`). `quan_thoi_tiet.csv` là tùy chọn.
+4. Bấm **Chạy pipeline** và giữ nguyên trang đến khi xong. Có thể bỏ chọn "Chạy nhanh" để lấy số cho báo cáo.
+5. Bấm **Tải kết quả về**. Lần sau chỉ cần tải file `ket_qua.zip` này lên là xem được ngay, kể cả trên app web.
 
-Nếu bạn đã chạy notebook trên Colab: notebook gốc **không** xuất `app_scenarios.csv` và `app_stores.csv`,
-nên hãy dùng `pipeline/run.py` (hoặc chạy `pipeline/recruit_pipeline.py` trên Colab) rồi tải lên app
-4 file `app_data.csv`, `app_scenarios.csv`, `app_stores.csv`, `manifest.json`.
+Không có file thời tiết thì pipeline bỏ các biến thời tiết và tự chọn quán. Nhớ ghi điều này trong báo cáo.
+
+**Trên app web (Streamlit Community Cloud)** chưa chạy được pipeline: bản deploy chỉ cài thư viện nhẹ.
+Hãy chạy trên máy rồi tải `ket_qua.zip` lên web.
+
+### Cách khác: dòng lệnh
+Đặt các file vào `data/`, chạy `python pipeline/run.py --data data` (thêm `--fast` để thử nhanh).
+Kết quả nằm trong `outputs_real/`, app tự đọc thư mục này.
 
 ## 4. Đưa app lên web (Streamlit Community Cloud)
 1. Đăng nhập https://share.streamlit.io bằng GitHub.
-2. Chọn tạo app mới: repo `teratran2908-cyber/recruit-restaurant-forecasting-v7`, nhánh `streamlit-v7-notebook`, file `app.py`.
+2. Chọn tạo app mới: repo `teratran2908-cyber/recruit-restaurant-forecasting-v7`, nhánh `main`, file `app.py`.
 3. Bấm Deploy.
 
 `outputs_real/` bị `.gitignore` chặn để tránh đẩy nhầm kết quả từ dữ liệu thật lên repo công khai.
-Trên web, hãy tải 4 file lên bằng nút ở thanh bên; hoặc bỏ dòng đó nếu bạn được phép công bố.
+Trên web, hãy tải `ket_qua.zip` lên bằng nút ở thanh bên; hoặc bỏ dòng đó nếu bạn được phép công bố.
 
 ## 5. Dữ liệu mô phỏng được tạo thế nào
 `pipeline/simulate_data.py` (seed 2026) sinh đúng tên file và cột. Để hạn chế thiên lệch:
@@ -79,6 +83,6 @@ không nói lên điều gì về dữ liệu thật. Trong lần chạy demo, c
 | Hiện tượng | Cách xử lý |
 |---|---|
 | `streamlit` không nhận lệnh | Dùng `python -m streamlit run app.py` |
-| Báo "Còn thiếu: …" khi tải file | Tải đủ 4 file cùng lúc |
+| Báo "Còn thiếu …" khi tải file | Tải đủ các file trong cùng một lần |
 | `pipeline/run.py` báo không thấy thời tiết | Đặt `quan_thoi_tiet.csv` vào `data/` hoặc thêm `--weather <đường dẫn>` |
 | Hết bộ nhớ khi chạy pipeline | Thử `--fast` hoặc chạy trên Colab |

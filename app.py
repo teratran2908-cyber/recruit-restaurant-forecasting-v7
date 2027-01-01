@@ -1,8 +1,14 @@
 """Trợ lý nhập hàng và xếp ca: giao diện cho kết quả của pipeline (tua lại dữ liệu quá khứ)."""
+import importlib.util
 import io
 import json
 import math
 import re
+import subprocess
+import sys
+import tempfile
+import zipfile
+from collections import deque
 import unicodedata
 from pathlib import Path
 
@@ -36,23 +42,102 @@ def load_folder(folder: str):
     return read_files({n: (Path(folder) / n).read_bytes() for n in NEEDED + OPTIONAL if (Path(folder) / n).exists()})
 
 
+RAW = ["air_visit_data", "air_reserve", "hpg_reserve", "store_id_relation", "air_store_info", "date_info"]
+PIPELINE_LIBS = ["lightgbm", "xgboost", "catboost", "torch", "statsmodels", "sklearn", "scipy", "matplotlib",
+                 "seaborn", "IPython"]
+
+
+def raw_name(filename):
+    """'air_reserve.csv.zip' -> 'air_reserve'; tên lạ thì trả về None."""
+    stem = re.sub(r"(\.csv)?(\.zip|\.gz)?$", "", filename)
+    return stem if stem in RAW + ["hpg_store_info", "quan_thoi_tiet"] and stem != filename else None
+
+
+def run_pipeline(raw_files, fast):
+    """Chạy pipeline trên file gốc vừa tải lên, trả về các file kết quả (chỉ giữ trong phiên này)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "data").mkdir()
+        for name, content in raw_files.items():
+            (tmp / "data" / name).write_bytes(content)
+        command = [sys.executable, "-u", str(ROOT / "pipeline" / "run.py"), "--data", str(tmp / "data"),
+                   "--out", str(tmp / "out"), "--work", str(tmp / "work")] + (["--fast"] if fast else [])
+        tail = deque(maxlen=12)
+        with st.status("Đang chạy pipeline, đừng đóng hoặc tải lại trang...", expanded=True) as status:
+            box = st.empty()
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       text=True, encoding="utf-8", errors="replace")
+            try:
+                for line in process.stdout:
+                    tail.append(line.rstrip()[:160])
+                    box.code("\n".join(tail))
+                code = process.wait()
+            finally:
+                if process.poll() is None:  # người dùng dừng hoặc chạy lại trang
+                    process.kill()
+            status.update(label="Đã chạy xong" if code == 0 else f"Pipeline bị lỗi (mã {code})",
+                          state="complete" if code == 0 else "error", expanded=code != 0)
+        if code != 0:
+            return None
+        return {n: (tmp / "out" / n).read_bytes() for n in NEEDED + OPTIONAL if (tmp / "out" / n).exists()}
+
+
 with st.sidebar:
     st.header("Dữ liệu")
-    uploads = st.file_uploader("Tải lên kết quả của bạn (không bắt buộc)", type=["csv", "json"],
-                               accept_multiple_files=True, help="Cần: " + ", ".join(NEEDED))
+    uploads = st.file_uploader("Tải lên file dữ liệu gốc hoặc file kết quả", type=["zip", "gz", "csv", "json"],
+                               accept_multiple_files=True,
+                               help="Gốc: " + ", ".join(RAW) + " (.csv hoặc .csv.zip). Kết quả: " + ", ".join(NEEDED))
 
 uploaded = {f.name: f.getvalue() for f in uploads or []}
+raw_files = {n: b for n, b in uploaded.items() if raw_name(n)}
+if raw_files:
+    lacking = [t for t in RAW if t not in {raw_name(n) for n in raw_files}]
+    absent = [m for m in PIPELINE_LIBS if importlib.util.find_spec(m) is None]
+    with st.sidebar:
+        if lacking:
+            st.warning("Còn thiếu file gốc: " + ", ".join(lacking))
+        elif absent:
+            st.error("Máy chạy app chưa cài: " + ", ".join(absent) + ". Chạy `pip install -r requirements-pipeline.txt`.")
+        else:
+            fast = st.checkbox("Chạy nhanh (số kém chính xác hơn)", value=True)
+            st.caption("Có thể mất từ vài chục phút trở lên, tùy máy.")
+            if st.button("Chạy pipeline", type="primary"):
+                st.session_state.pop("result", None)
+                result = run_pipeline(raw_files, fast)
+                if result:
+                    st.session_state["result"] = result
+
+result = st.session_state.get("result")
+if result:
+    with st.sidebar:
+        st.success("Đang hiển thị kết quả vừa chạy từ file bạn tải lên.")
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, content in result.items():
+                z.writestr(name, content)
+        st.download_button("Tải kết quả về (để khỏi chạy lại)", archive.getvalue(), "ket_qua.zip")
+        if st.button("Bỏ kết quả này"):
+            del st.session_state["result"]
+            st.rerun()
+
+# File kết quả tải lên trực tiếp (hoặc ket_qua.zip đã tải về trước đó)
+for name, content in list(uploaded.items()):
+    if name.endswith(".zip") and not raw_name(name):
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            uploaded.update({n: z.read(n) for n in z.namelist() if n in NEEDED + OPTIONAL})
 missing = [n for n in NEEDED if n not in uploaded]
 try:
-    if uploaded and not missing:
+    if result:
+        data, stores, manifest, tables = read_files(result)
+    elif uploaded and not missing:
         data, stores, manifest, tables = read_files(uploaded)
     else:
-        if uploaded:
+        if uploaded and not raw_files:
             st.sidebar.warning("Còn thiếu: " + ", ".join(missing) + ". Đang dùng dữ liệu có sẵn.")
         real = ROOT / "outputs_real"
         folder = real if all((real / n).exists() for n in NEEDED) else ROOT / "outputs_demo"
         data, stores, manifest, tables = load_folder(str(folder))
-except (KeyError, ValueError, FileNotFoundError) as error:
+except (KeyError, ValueError, FileNotFoundError, zipfile.BadZipFile) as error:
     st.error(f"Không đọc được dữ liệu: {error}. Hãy chạy lại `python pipeline/run.py` và tải đủ các file.")
     st.stop()
 
