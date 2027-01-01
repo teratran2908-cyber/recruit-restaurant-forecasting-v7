@@ -1,0 +1,11 @@
+-r requirements.txt
+lightgbm
+xgboost
+catboost
+torch
+statsmodels
+scikit-learn
+scipy
+matplotlib
+seaborn
+ipython
