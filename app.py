@@ -75,6 +75,15 @@ st.markdown(
 
     .stApp {{
         background-color: {CFG.bg_canvas};
+        color: {CFG.ink_primary};
+    }}
+
+    /* Main area explicit contrast for both Light & Dark OS/browser modes */
+    .stApp [data-testid="stMain"] p,
+    .stApp [data-testid="stMain"] label,
+    .stApp [data-testid="stMain"] span,
+    .stApp [data-testid="stMain"] li {{
+        color: {CFG.ink_primary};
     }}
 
     section[data-testid="stSidebar"] {{
@@ -87,14 +96,23 @@ st.markdown(
     section[data-testid="stSidebar"] label,
     section[data-testid="stSidebar"] .stMarkdown p,
     section[data-testid="stSidebar"] .stCaption,
-    section[data-testid="stSidebar"] span {{
-        color: #F1F5F9 !important;
+    section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
+    section[data-testid="stSidebar"] [role="radiogroup"] p {{
+        color: #F8FAFC !important;
     }}
 
+    /* Keep white-card widgets inside Sidebar high-contrast dark text */
+    section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"],
+    section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] *,
+    section[data-testid="stSidebar"] [data-baseweb="select"] *,
     section[data-testid="stSidebar"] input,
     section[data-testid="stSidebar"] select {{
         color: {CFG.ink_primary} !important;
+    }}
+
+    section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] {{
         background-color: #FFFFFF !important;
+        border: 1px dashed #94A3B8 !important;
     }}
 
     section[data-testid="stSidebar"] .stButton > button {{
@@ -158,18 +176,32 @@ def style_fig(fig: go.Figure, height: int = 340, show_legend: bool = True) -> go
         title=None,
         showlegend=show_legend,
         hovermode="x unified",
-        margin=dict(l=48, r=28, t=20, b=72 if show_legend else 36),
+        margin=dict(l=48, r=28, t=44 if show_legend else 18, b=48),
         legend=dict(
             orientation="h",
-            yanchor="top",
-            y=-0.24,
-            xanchor="center",
-            x=0.5,
-            font=dict(color=CFG.ink_primary, size=12),
+            yanchor="bottom",
+            y=1.02,
+            xanchor="left",
+            x=0.0,
+            font=dict(color=CFG.ink_primary, size=11),
+            bgcolor="rgba(255,255,255,0.85)",
         ),
     )
-    fig.update_xaxes(showgrid=False, linecolor=CFG.border_color, tickfont=dict(color=CFG.ink_primary), title_font=dict(color=CFG.ink_primary))
-    fig.update_yaxes(gridcolor="#F1F5F9", linecolor=CFG.border_color, tickfont=dict(color=CFG.ink_primary), title_font=dict(color=CFG.ink_primary))
+    fig.update_xaxes(
+        showgrid=False,
+        linecolor=CFG.border_color,
+        tickangle=0,
+        title_standoff=14,
+        tickfont=dict(color=CFG.ink_primary, size=11),
+        title_font=dict(color=CFG.ink_primary, size=12),
+    )
+    fig.update_yaxes(
+        gridcolor="#F1F5F9",
+        linecolor=CFG.border_color,
+        title_standoff=10,
+        tickfont=dict(color=CFG.ink_primary, size=11),
+        title_font=dict(color=CFG.ink_primary, size=12),
+    )
     return fig
 
 
@@ -784,7 +816,7 @@ with tab1:
         with st.container(border=True):
             st.markdown("**Phân bổ trọng số Context-Aware Gating (%)**")
             st.caption("Tỷ trọng đóng góp của từng mô hình thành phần theo ngữ cảnh ngày đang chọn.")
-            model_names = ["HGB-L2", "HGB-L1", "Ridge (Ngoại suy)", "Same-DOW Naive"]
+            model_names = ["HGB-L2", "HGB-L1", "Ridge", "Naive (Cùng thứ)"]
             fig_gate = px.bar(
                 x=model_names,
                 y=gate_probs * 100,
