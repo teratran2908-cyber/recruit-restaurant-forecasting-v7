@@ -293,16 +293,25 @@ def run_full_pipeline(
     }
 
 
-def style_fig(fig: go.Figure, height: int = 350) -> go.Figure:
-    """Apply consistent high-contrast light editorial styling to Plotly figures."""
+def style_fig(fig: go.Figure, height: int = 340, show_legend: bool = True) -> go.Figure:
+    """Apply clean, overlap-free light editorial styling to Plotly figures."""
     fig.update_layout(
         height=height,
         paper_bgcolor="#FFFFFF",
         plot_bgcolor="#FFFFFF",
-        font=dict(color="#1E242B", family="Plus Jakarta Sans, sans-serif"),
-        title=dict(font=dict(color="#1E242B", size=14), x=0.02, xanchor="left", y=0.96, yanchor="top"),
-        margin=dict(l=40, r=24, t=64, b=40),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0, font=dict(color="#1E242B")),
+        font=dict(color="#1E242B", family="Plus Jakarta Sans, sans-serif", size=12),
+        title=None,
+        showlegend=show_legend,
+        hovermode="x unified",
+        margin=dict(l=44, r=20, t=20, b=52 if show_legend else 36),
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.18,
+            xanchor="center",
+            x=0.5,
+            font=dict(color="#1E242B", size=12),
+        ),
     )
     fig.update_xaxes(showgrid=False, linecolor="#E4E0D8", tickfont=dict(color="#1E242B"), title_font=dict(color="#1E242B"))
     fig.update_yaxes(gridcolor="#F2EFE9", linecolor="#E4E0D8", tickfont=dict(color="#1E242B"), title_font=dict(color="#1E242B"))
@@ -310,6 +319,108 @@ def style_fig(fig: go.Figure, height: int = 350) -> go.Figure:
 
 
 PLOT_CFG = {"displayModeBar": False}
+
+
+def build_action_recommendations(
+    store_id: str,
+    profile,
+    tier_name: str,
+    tier_limits: dict,
+    y_pred: float,
+    acqr_lo: float,
+    acqr_hi: float,
+    q_1d: float,
+    q_2d: float,
+    q_erdro: float,
+    q_ersaa: float,
+    x_staff: int,
+    r_callin: int,
+    guests_per_staff: float,
+    is_hol: int,
+    is_eve: int,
+    rain_mm: float,
+    res_ratio: float,
+    risk_mode: str,
+) -> list[dict]:
+    """Generate prioritized, actionable operational recommendations."""
+    recs = []
+    est_cost = q_erdro * profile.cost
+    est_kg = q_1d * 0.35 + q_2d * 0.30
+    cap_total = (x_staff + r_callin) * guests_per_staff
+    load_pct = (y_pred / max(1.0, cap_total)) * 100.0
+
+    # 1. Inventory & cold-storage check
+    if est_cost > tier_limits["budget"] or est_kg > tier_limits["cold_kg"]:
+        recs.append({
+            "Mức độ": "Cảnh báo",
+            "Hạng mục": "Ngân sách & Kho lạnh",
+            "Đề xuất": (
+                f"Tổng nhập dự kiến ({est_cost:,.0f} VND / {est_kg:.1f} kg) vượt trần quy mô {tier_name} "
+                f"({tier_limits['budget']:,.0f} VND / {tier_limits['cold_kg']:.0f} kg). "
+                f"Ưu tiên giữ đủ nhóm 2 ngày ({q_2d:.0f} suất) và cắt giảm bớt nhóm 1 ngày."
+            ),
+        })
+    else:
+        recs.append({
+            "Mức độ": "Tối ưu",
+            "Hạng mục": "Nhập nguyên liệu",
+            "Đề xuất": (
+                f"Nhập {q_1d:.0f} suất {profile.item_1d_name} (dùng trong ngày) và {q_2d:.0f} suất "
+                f"{profile.item_2d_name} (hạn 2 ngày FIFO). Tổng chi phí vốn ~{est_cost:,.0f} VND, "
+                f"chiếm {est_kg / tier_limits['cold_kg'] * 100:.0f}% sức chứa kho lạnh."
+            ),
+        })
+
+    # 2. Staffing & peak capacity check
+    if acqr_hi > cap_total:
+        gap_staff = int(np.ceil((acqr_hi - cap_total) / guests_per_staff))
+        recs.append({
+            "Mức độ": "Lưu ý",
+            "Hạng mục": "Nhân sự & Công suất",
+            "Đề xuất": (
+                f"Lịch tuần {x_staff} người + gọi sáng {r_callin} người (tải {load_pct:.0f}% ở mức dự báo). "
+                f"Nếu khách chạm biên trên ACQR ({acqr_hi:.0f} khách), có thể thiếu ~{gap_staff} người sau 10h sáng."
+            ),
+        })
+    else:
+        recs.append({
+            "Mức độ": "An toàn",
+            "Hạng mục": "Nhân sự & Công suất",
+            "Đề xuất": (
+                f"Giữ {x_staff} nhân viên lịch tuần"
+                + (f" và kích hoạt gọi thêm {r_callin} người trước 10h sáng." if r_callin > 0 else ", chưa cần gọi thêm ca sáng.")
+                + f" Công suất tối đa {cap_total:.0f} khách đủ phủ cả biên trên ACQR."
+            ),
+        })
+
+    # 3. Context / risk regime advice
+    if is_hol or is_eve or res_ratio > 0.5:
+        recs.append({
+            "Mức độ": "Ưu tiên duyệt",
+            "Hạng mục": "Ngữ cảnh biến động",
+            "Đề xuất": (
+                "Phát hiện tín hiệu ngày lễ hoặc đặt bàn cao (res_ratio > 0.5): hệ thống đã tự động "
+                f"tăng biên bảo thủ ER-DRO (+{max(0.0, q_erdro - q_ersaa):.0f} suất so với ER-SAA). "
+                "Quản lý nên kiểm tra lại đơn đặt bàn lúc 9h30 sáng."
+            ),
+        })
+    elif rain_mm >= 10.0:
+        recs.append({
+            "Mức độ": "Điều chỉnh thời tiết",
+            "Hạng mục": "Mưa lớn",
+            "Đề xuất": (
+                f"Mưa {rain_mm:.0f} mm làm giảm khách vãng lai; mô hình đã hạ dự báo điểm và "
+                "siết lượng hàng 1 ngày để hạn chế hủy cuối ngày."
+            ),
+        })
+    elif risk_mode == "conservative":
+        recs.append({
+            "Mức độ": "Chế độ An toàn",
+            "Hạng mục": "Ưu tiên tránh thiếu",
+            "Đề xuất": "Đang bật chế độ ưu tiên tránh hết món — cân nhắc nhập sát mức ER-DRO thay vì trung vị P50.",
+        })
+
+    return recs
 
 
 def compute_gating_probs(gating: ContextAwareGatingEnsemble, df_row: pd.DataFrame) -> np.ndarray:
@@ -604,46 +715,88 @@ with tab1:
 
     g_col1, g_col2 = st.columns(2)
     with g_col1:
-        model_names = ["HGB-L2", "HGB-L1", "Ridge (Ngoại suy)", "Same-DOW Naive"]
-        fig_gate = px.bar(
-            x=model_names,
-            y=gate_probs * 100,
-            labels={"x": "Mô hình thành phần", "y": "Trọng số Softmax (%)"},
-            title="Phân bổ trọng số Context-Aware Gating",
-            text=np.round(gate_probs * 100, 1),
-            color_discrete_sequence=["#C84B31"],
-        )
-        fig_gate.update_traces(texttemplate="%{text:.1f}%", textposition="outside", textfont=dict(color="#1E242B"))
-        fig_gate.update_layout(yaxis_range=[0, 108])
-        st.plotly_chart(style_fig(fig_gate, 340), use_container_width=True, config=PLOT_CFG)
+        with st.container(border=True):
+            st.markdown("**Phân bổ trọng số Context-Aware Gating**")
+            st.caption("Tỷ trọng đóng góp của từng mô hình thành phần theo ngữ cảnh hiện tại.")
+            model_names = ["HGB-L2", "HGB-L1", "Ridge (Ngoại suy)", "Same-DOW Naive"]
+            fig_gate = px.bar(
+                x=model_names,
+                y=gate_probs * 100,
+                labels={"x": "Mô hình thành phần", "y": "Trọng số (%)"},
+                text=np.round(gate_probs * 100, 1),
+                color_discrete_sequence=["#C84B31"],
+            )
+            fig_gate.update_traces(texttemplate="%{text:.1f}%", textposition="outside", textfont=dict(color="#1E242B"))
+            fig_gate.update_layout(yaxis_range=[0, 112], bargap=0.28)
+            st.plotly_chart(style_fig(fig_gate, 320, show_legend=False), use_container_width=True, config=PLOT_CFG)
 
     with g_col2:
-        fig_scen = px.histogram(
-            x=scen_single * eff_rate,
-            nbins=28,
-            labels={"x": "Nhu cầu món chính mô phỏng (suất)"},
-            title="Phân phối 300 kịch bản & Ngưỡng đặt hàng",
-            color_discrete_sequence=["#5B636B"],
+        with st.container(border=True):
+            st.markdown("**Phân phối 300 kịch bản nhu cầu & Ngưỡng đặt hàng**")
+            st.caption("Đường đứt: ER-SAA (kỳ vọng) · Đường liền: ER-DRO (bảo vệ rủi ro đuôi).")
+            scen_dishes = scen_single * eff_rate
+            counts, edges = np.histogram(scen_dishes, bins=24)
+            centers = 0.5 * (edges[:-1] + edges[1:])
+            max_y = float(counts.max()) if len(counts) else 10.0
+
+            fig_scen = go.Figure()
+            fig_scen.add_trace(go.Bar(x=centers, y=counts, name="Kịch bản nhu cầu", marker_color="#6B7280", opacity=0.82))
+            fig_scen.add_trace(go.Scatter(
+                x=[q_ersaa_single, q_ersaa_single], y=[0, max_y * 1.05],
+                mode="lines", name=f"ER-SAA: {q_ersaa_single:.0f} suất",
+                line=dict(color="#D97706", width=2.5, dash="dash"),
+            ))
+            fig_scen.add_trace(go.Scatter(
+                x=[q_erdro_single, q_erdro_single], y=[0, max_y * 1.05],
+                mode="lines", name=f"ER-DRO: {q_erdro_single:.0f} suất",
+                line=dict(color="#C84B31", width=3),
+            ))
+            fig_scen.update_layout(xaxis_title="Nhu cầu món chính (suất)", yaxis_title="Số kịch bản", bargap=0.06)
+            st.plotly_chart(style_fig(fig_scen, 320, show_legend=True), use_container_width=True, config=PLOT_CFG)
+
+    # Actionable Recommendation Panel
+    with st.container(border=True):
+        st.markdown("**Phiếu Đề Xuất Vận Hành Tự Động**")
+        recs = build_action_recommendations(
+            store_id=sel_store,
+            profile=profile,
+            tier_name=store_tier,
+            tier_limits=tier_limits,
+            y_pred=y_pred_guests,
+            acqr_lo=acqr_lo,
+            acqr_hi=acqr_hi,
+            q_1d=q_1d,
+            q_2d=q_2d,
+            q_erdro=q_erdro_single,
+            q_ersaa=q_ersaa_single,
+            x_staff=x_staff_single,
+            r_callin=r_callin_single,
+            guests_per_staff=float(guests_per_staff),
+            is_hol=int(is_hol_in),
+            is_eve=int(is_eve_in),
+            rain_mm=float(rain_in),
+            res_ratio=float(base_row["res_ratio"].iloc[0]),
+            risk_mode=parsed.risk_mode,
         )
-        fig_scen.add_vline(
-            x=q_ersaa_single,
-            line_dash="dash",
-            line_color="#D97706",
-            annotation_text=f"ER-SAA ({q_ersaa_single:.0f})",
-            annotation_position="top left",
-            annotation_font_color="#B45309",
-            annotation_xshift=-6,
+        st.dataframe(pd.DataFrame(recs), hide_index=True, use_container_width=True)
+        ticket_df = pd.DataFrame([{
+            "air_store_id": sel_store,
+            "genre": store_genre,
+            "size_tier": store_tier,
+            "forecast_guests": round(y_pred_guests, 1),
+            "acqr_lo": round(acqr_lo, 1),
+            "acqr_hi": round(acqr_hi, 1),
+            "order_1d": int(np.ceil(q_1d)),
+            "order_2d": int(np.ceil(q_2d)),
+            "staff_weekly": x_staff_single,
+            "staff_callin_10am": r_callin_single,
+        }])
+        st.download_button(
+            "Tải phiếu đề xuất (CSV)",
+            data=ticket_df.to_csv(index=False).encode("utf-8-sig"),
+            file_name=f"de_xuat_{sel_store}.csv",
+            mime="text/csv",
         )
-        fig_scen.add_vline(
-            x=q_erdro_single,
-            line_dash="solid",
-            line_color="#C84B31",
-            annotation_text=f"ER-DRO ({q_erdro_single:.0f})",
-            annotation_position="top right",
-            annotation_font_color="#C84B31",
-            annotation_xshift=6,
-        )
-        st.plotly_chart(style_fig(fig_scen, 340), use_container_width=True, config=PLOT_CFG)
 
 # ==============================================================================
 # TAB 2: INTERACTIVE 3-DAY FIFO INVENTORY SIMULATOR
@@ -751,48 +904,50 @@ with tab3:
 
     c_left, c_right = st.columns(2)
     with c_left:
-        inv_df = pd.DataFrame(
-            {
-                "Phương pháp": ["Same-DOW Naive", "P50 (Median)", "ER-SAA (v6)", "ER-DRO (v7)"],
-                "Chi phí (Triệu VND)": [
-                    inv_costs["naive"] / 1e6,
-                    inv_costs["p50"] / 1e6,
-                    inv_costs["ersaa_v6"] / 1e6,
-                    inv_costs["erdro_v7"] / 1e6,
-                ],
-            }
-        )
-        fig_inv = px.bar(
-            inv_df,
-            x="Phương pháp",
-            y="Chi phí (Triệu VND)",
-            title="Tổng chi phí Lệch tồn kho 42 ngày (Triệu VND)",
-            text=inv_df["Chi phí (Triệu VND)"].round(1),
-            color="Phương pháp",
-            color_discrete_sequence=["#9CA3AF", "#6B7280", "#D97706", "#C84B31"],
-        )
-        fig_inv.update_traces(textposition="outside", textfont=dict(color="#1E242B"))
-        fig_inv.update_layout(showlegend=False)
-        st.plotly_chart(style_fig(fig_inv, 360), use_container_width=True, config=PLOT_CFG)
+        with st.container(border=True):
+            st.markdown("**Tổng chi phí Lệch tồn kho 42 ngày (Triệu VND)**")
+            st.caption("Chi phí càng thấp càng tối ưu (tính cả chi phí hủy hàng và mất lãi do thiếu).")
+            inv_df = pd.DataFrame(
+                {
+                    "Phương pháp": ["Same-DOW Naive", "P50 (Median)", "ER-SAA (v6)", "ER-DRO (v7)"],
+                    "Chi phí (Triệu VND)": [
+                        inv_costs["naive"] / 1e6,
+                        inv_costs["p50"] / 1e6,
+                        inv_costs["ersaa_v6"] / 1e6,
+                        inv_costs["erdro_v7"] / 1e6,
+                    ],
+                }
+            )
+            fig_inv = px.bar(
+                inv_df,
+                x="Phương pháp",
+                y="Chi phí (Triệu VND)",
+                text=inv_df["Chi phí (Triệu VND)"].round(1),
+                color="Phương pháp",
+                color_discrete_sequence=["#9CA3AF", "#6B7280", "#D97706", "#C84B31"],
+            )
+            fig_inv.update_traces(textposition="outside", textfont=dict(color="#1E242B"))
+            fig_inv.update_layout(yaxis_range=[0, max(inv_df["Chi phí (Triệu VND)"]) * 1.15], bargap=0.3)
+            st.plotly_chart(style_fig(fig_inv, 340, show_legend=False), use_container_width=True, config=PLOT_CFG)
 
     with c_right:
-        daily = (
-            test_df.assign(
-                covered_acqr=((test_df["visitors"] >= test_df["acqr_lo"]) & (test_df["visitors"] <= test_df["acqr_hi"])).astype(float),
-                covered_raw=((test_df["visitors"] >= test_df["pred_q10_raw"]) & (test_df["visitors"] <= test_df["pred_q90_raw"])).astype(float),
+        with st.container(border=True):
+            st.markdown("**Độ phủ khoảng dự báo theo ngày**")
+            st.caption(f"Mục tiêu 80% · Độ rộng trung bình của ACQR: {width_acqr:.1f} khách.")
+            daily = (
+                test_df.assign(
+                    covered_acqr=((test_df["visitors"] >= test_df["acqr_lo"]) & (test_df["visitors"] <= test_df["acqr_hi"])).astype(float),
+                    covered_raw=((test_df["visitors"] >= test_df["pred_q10_raw"]) & (test_df["visitors"] <= test_df["pred_q90_raw"])).astype(float),
+                )
+                .groupby("visit_date", as_index=False)[["covered_acqr", "covered_raw"]]
+                .mean()
             )
-            .groupby("visit_date", as_index=False)[["covered_acqr", "covered_raw"]]
-            .mean()
-        )
-        fig_cov = go.Figure()
-        fig_cov.add_trace(go.Scatter(x=daily["visit_date"], y=daily["covered_raw"] * 100, name="Raw Quantile (P10-P90)", line=dict(dash="dot", color="#6B7280")))
-        fig_cov.add_trace(go.Scatter(x=daily["visit_date"], y=daily["covered_acqr"] * 100, name="ACQR (Adaptive)", line=dict(width=3, color="#C84B31")))
-        fig_cov.add_hline(y=80, line_dash="dash", line_color="#2E6F40", annotation_text="Mục tiêu 80%", annotation_font_color="#2E6F40")
-        fig_cov.update_layout(
-            title=f"Độ phủ khoảng dự báo theo ngày (Độ rộng TB: {width_acqr:.1f} khách)",
-            yaxis_title="Độ phủ (%)",
-        )
-        st.plotly_chart(style_fig(fig_cov, 360), use_container_width=True, config=PLOT_CFG)
+            fig_cov = go.Figure()
+            fig_cov.add_trace(go.Scatter(x=daily["visit_date"], y=daily["covered_raw"] * 100, name="Raw Quantile (P10-P90)", line=dict(dash="dot", color="#6B7280")))
+            fig_cov.add_trace(go.Scatter(x=daily["visit_date"], y=daily["covered_acqr"] * 100, name="ACQR (Adaptive)", line=dict(width=3, color="#C84B31")))
+            fig_cov.add_trace(go.Scatter(x=[daily["visit_date"].min(), daily["visit_date"].max()], y=[80, 80], name="Mục tiêu 80%", line=dict(dash="dash", color="#2E6F40", width=1.8)))
+            fig_cov.update_layout(yaxis_title="Độ phủ (%)", yaxis_range=[40, 102])
+            st.plotly_chart(style_fig(fig_cov, 340, show_legend=True), use_container_width=True, config=PLOT_CFG)
 
 # ==============================================================================
 # TAB 4: 829 STORES & SEGMENT DIAGNOSTICS
@@ -844,21 +999,23 @@ with tab4:
     st.markdown("---")
     pick_store = st.selectbox("Xem diễn biến 42 ngày cho một quán bất kỳ:", sorted(test_df["air_store_id"].unique())[:200])
     sdf = test_df[test_df["air_store_id"] == pick_store].sort_values("visit_date")
-    fig_store = go.Figure()
-    fig_store.add_trace(
-        go.Scatter(
-            x=pd.concat([sdf["visit_date"], sdf["visit_date"][::-1]]),
-            y=pd.concat([sdf["acqr_hi"], sdf["acqr_lo"][::-1]]),
-            fill="toself",
-            fillcolor="rgba(200, 75, 49, 0.14)",
-            line=dict(color="rgba(255,255,255,0)"),
-            name="Khoảng ACQR 80%",
+    with st.container(border=True):
+        st.markdown(f"**Diễn biến 42 ngày — {pick_store} ({sdf['air_genre_name'].iloc[0]})**")
+        st.caption("Vùng tô mờ là khoảng bất định ACQR 80%; đường đen là khách thực tế.")
+        fig_store = go.Figure()
+        fig_store.add_trace(
+            go.Scatter(
+                x=pd.concat([sdf["visit_date"], sdf["visit_date"][::-1]]),
+                y=pd.concat([sdf["acqr_hi"], sdf["acqr_lo"][::-1]]),
+                fill="toself",
+                fillcolor="rgba(200, 75, 49, 0.14)",
+                line=dict(color="rgba(255,255,255,0)"),
+                name="Khoảng ACQR 80%",
+            )
         )
-    )
-    fig_store.add_trace(go.Scatter(x=sdf["visit_date"], y=sdf["visitors"], name="Khách thực tế", mode="lines+markers", line=dict(color="#1E242B")))
-    fig_store.add_trace(go.Scatter(x=sdf["visit_date"], y=sdf["pred_gating"], name="Dự báo Context-Gating", line=dict(width=2.5, color="#C84B31")))
-    fig_store.update_layout(title=f"Diễn biến 42 ngày — {pick_store} ({sdf['air_genre_name'].iloc[0]})")
-    st.plotly_chart(style_fig(fig_store, 360), use_container_width=True, config=PLOT_CFG)
+        fig_store.add_trace(go.Scatter(x=sdf["visit_date"], y=sdf["visitors"], name="Khách thực tế", mode="lines+markers", line=dict(color="#1E242B")))
+        fig_store.add_trace(go.Scatter(x=sdf["visit_date"], y=sdf["pred_gating"], name="Dự báo Context-Gating", line=dict(width=2.5, color="#C84B31")))
+        st.plotly_chart(style_fig(fig_store, 360, show_legend=True), use_container_width=True, config=PLOT_CFG)
 
 # ==============================================================================
 # TAB 5: ASSUMPTIONS, LIMITATIONS & SENSITIVITY
