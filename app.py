@@ -158,11 +158,11 @@ def style_fig(fig: go.Figure, height: int = 340, show_legend: bool = True) -> go
         title=None,
         showlegend=show_legend,
         hovermode="x unified",
-        margin=dict(l=44, r=20, t=20, b=54 if show_legend else 36),
+        margin=dict(l=48, r=28, t=20, b=72 if show_legend else 36),
         legend=dict(
             orientation="h",
             yanchor="top",
-            y=-0.18,
+            y=-0.24,
             xanchor="center",
             x=0.5,
             font=dict(color=CFG.ink_primary, size=12),
@@ -1003,7 +1003,14 @@ with tab3:
                 marker=dict(size=13, color=CFG.actual_amber, symbol="star"),
                 name=f"Đang chọn (λ={cvar_lambda:.2f})",
             ))
-            fig_trade.update_layout(xaxis_title="Chi phí nhân sự TB / quán-ngày (VND)", yaxis_title="CVaR 90% (VND)")
+            x_t_min = float(tdf["Chi phí TB/quán-ngày (VND)"].min())
+            x_t_max = float(tdf["Chi phí TB/quán-ngày (VND)"].max())
+            pad_x = max(1000.0, (x_t_max - x_t_min) * 0.14)
+            fig_trade.update_layout(
+                xaxis_title="Chi phí nhân sự TB / quán-ngày (VND)",
+                yaxis_title="CVaR 90% (VND)",
+                xaxis_range=[x_t_min - pad_x, x_t_max + pad_x],
+            )
             st.plotly_chart(style_fig(fig_trade, 340, show_legend=True), use_container_width=True, config=PLOT_CFG)
 
     with st.container(border=True):
