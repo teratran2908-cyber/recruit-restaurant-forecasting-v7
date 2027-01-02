@@ -231,6 +231,7 @@ def train_models_and_scenarios(df: pd.DataFrame, n_scenarios: int = CFG.n_scenar
     ).astype(np.float32)
 
     calib_compact = calib_df.tail(5000).copy()
+    y_hat_cal_compact = y_hat_cal[-len(calib_compact):]
     del train_df, calib_df, test_df
     gc.collect()
 
@@ -240,7 +241,7 @@ def train_models_and_scenarios(df: pd.DataFrame, n_scenarios: int = CFG.n_scenar
         "gating": gating,
         "q_models": q_models,
         "scen_te": scen_te,
-        "y_hat_cal": y_hat_cal,
+        "y_hat_cal": y_hat_cal_compact,
     }
 
 
