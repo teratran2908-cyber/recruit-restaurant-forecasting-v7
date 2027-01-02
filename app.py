@@ -10,7 +10,10 @@ Interactive Streamlit Decision Support System with:
 
 from __future__ import annotations
 
+import io
+import json
 import os
+import zipfile
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -438,7 +441,10 @@ st.sidebar.title("Cấu hình dữ liệu & Kinh tế")
 
 default_data_dir = os.path.join(os.path.dirname(__file__), "data")
 default_app_csv = os.path.join(os.path.dirname(__file__), "outputs_v7_all_stores", "app_data.csv")
+cache_panel_path = os.path.join(default_data_dir, "cached_real_panel.pkl.gz")
+cache_meta_path = os.path.join(default_data_dir, "cached_real_meta.json")
 has_local_csv = has_real_recruit_data(default_data_dir)
+has_cached_upload = os.path.isfile(cache_panel_path) and os.path.isfile(cache_meta_path)
 has_notebook_csv = os.path.isfile(default_app_csv)
 
 data_mode = st.sidebar.radio(
@@ -448,7 +454,7 @@ data_mode = st.sidebar.radio(
         "Dữ liệu Recruit thật (Tất cả 8 file CSV)",
         "Kết quả xuất từ Notebook (app_data.csv)",
     ],
-    index=2 if has_notebook_csv else (1 if has_local_csv else 0),
+    index=2 if has_notebook_csv else (1 if (has_local_csv or has_cached_upload) else 0),
 )
 
 raw_df = None
@@ -477,7 +483,7 @@ if data_mode == "Kết quả xuất từ Notebook (app_data.csv)":
         raw_df, feat_df, data_meta = prepare_synthetic_dataset(829, 240, 42, 0.35)
 
 elif data_mode == "Dữ liệu Recruit thật (Tất cả 8 file CSV)":
-    st.sidebar.caption("Hỗ trợ cả 8 file: 4 file Air cốt lõi + HPG (`hpg_reserve`, `hpg_store_info`, `store_id_relation`, `sample_submission`).")
+    st.sidebar.caption("Chọn cùng lúc tối đa 8 file CSV (hoặc 1 file .zip) — dữ liệu sẽ được lưu lại để không cần upload lại khi F5.")
     use_all_829 = st.sidebar.checkbox("Chạy toàn bộ 829 quán (không lọc 45 quán)", value=True)
     max_stores = None if use_all_829 else st.sidebar.slider("Số lượng quán lấy mẫu phân tầng", 45, 500, 150, 15)
     sample_seed = st.sidebar.number_input("Seed lấy mẫu", min_value=1, max_value=9999, value=42)
@@ -487,17 +493,52 @@ elif data_mode == "Dữ liệu Recruit thật (Tất cả 8 file CSV)":
         raw_df = assign_store_tiers_and_profiles(raw_df)
         feat_df = build_features(raw_df)
     else:
-        uploaded = {}
-        with st.sidebar.expander("Upload các file CSV từ máy", expanded=True):
-            for fname in ALL_CSV_FILES:
-                tag = " (bắt buộc)" if fname in CORE_CSV_FILES else " (tùy chọn)"
-                uploaded[fname] = st.file_uploader(f"{fname}{tag}", type=["csv"], key=f"up_{fname}")
-        if all(uploaded.get(f) is not None for f in CORE_CSV_FILES):
-            raw_df, data_meta = load_real_recruit_data(uploaded_files=uploaded, max_stores=max_stores, seed=int(sample_seed))
-            raw_df = assign_store_tiers_and_profiles(raw_df)
+        multi_files = st.sidebar.file_uploader(
+            "Kéo thả hoặc chọn 1 lần cả 8 file CSV (hoặc .zip)",
+            type=["csv", "zip"],
+            accept_multiple_files=True,
+            key="up_multi_recruit",
+        )
+        if multi_files:
+            uploaded = {}
+            for uf in multi_files:
+                uname = os.path.basename(uf.name)
+                if uname.lower().endswith(".zip"):
+                    with zipfile.ZipFile(uf) as zf:
+                        for zname in zf.namelist():
+                            bname = os.path.basename(zname)
+                            if bname in ALL_CSV_FILES:
+                                uploaded[bname] = io.BytesIO(zf.read(zname))
+                elif uname in ALL_CSV_FILES:
+                    uploaded[uname] = uf
+
+            if all(uploaded.get(f) is not None for f in CORE_CSV_FILES):
+                raw_df, data_meta = load_real_recruit_data(uploaded_files=uploaded, max_stores=max_stores, seed=int(sample_seed))
+                raw_df = assign_store_tiers_and_profiles(raw_df)
+                feat_df = build_features(raw_df)
+                # Persist processed dataset so F5 page reloads don't require re-uploading
+                os.makedirs(default_data_dir, exist_ok=True)
+                raw_df.to_pickle(cache_panel_path, compression="gzip")
+                with open(cache_meta_path, "w", encoding="utf-8") as mf:
+                    json.dump(data_meta, mf, ensure_ascii=False)
+                st.sidebar.success(f"Đã nạp & lưu {len(uploaded)} file ({data_meta['n_stores']} quán). Lần sau F5 không cần upload lại.")
+            else:
+                missing = [f for f in CORE_CSV_FILES if f not in uploaded]
+                st.sidebar.warning(f"Còn thiếu file bắt buộc: {', '.join(missing)}. Đang chạy tạm bộ mô phỏng 829 quán.")
+                raw_df, feat_df, data_meta = prepare_synthetic_dataset(829, 240, 42, 0.35)
+        elif has_cached_upload:
+            raw_df = pd.read_pickle(cache_panel_path, compression="gzip")
+            with open(cache_meta_path, "r", encoding="utf-8") as mf:
+                data_meta = json.load(mf)
             feat_df = build_features(raw_df)
+            st.sidebar.success(f"Đang dùng dữ liệu đã lưu ({data_meta.get('source', 'CSV')}).")
+            if st.sidebar.button("Xóa dữ liệu đã lưu để upload bộ mới"):
+                for p in (cache_panel_path, cache_meta_path):
+                    if os.path.isfile(p):
+                        os.remove(p)
+                st.rerun()
         else:
-            st.sidebar.warning("Cần đủ 4 file Air cốt lõi (`air_visit_data`, `air_store_info`, `air_reserve`, `date_info`). Đang chạy tạm bộ mô phỏng 829 quán.")
+            st.sidebar.info("Chọn 1 lần các file CSV (tối thiểu 4 file Air cốt lõi) để chạy dữ liệu thật. Đang hiển thị tạm bộ mô phỏng 829 quán.")
             raw_df, feat_df, data_meta = prepare_synthetic_dataset(829, 240, 42, 0.35)
 else:
     sim_stores = st.sidebar.slider("Số nhà hàng mô phỏng", 45, 829, 829, 45)

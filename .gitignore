@@ -6,6 +6,8 @@ venv/
 .DS_Store
 .streamlit/secrets.toml
 data/*.csv
+data/cached_real_panel.pkl.gz
+data/cached_real_meta.json
 *.zip
 data/
 data_sim/
