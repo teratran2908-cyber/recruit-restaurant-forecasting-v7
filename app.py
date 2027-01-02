@@ -293,6 +293,21 @@ def run_full_pipeline(
     }
 
 
+def style_fig(fig: go.Figure, height: int = 340) -> go.Figure:
+    """Apply consistent high-contrast light editorial styling to Plotly figures."""
+    fig.update_layout(
+        height=height,
+        paper_bgcolor="#FFFFFF",
+        plot_bgcolor="#FFFFFF",
+        font=dict(color="#1E242B", family="Plus Jakarta Sans, sans-serif"),
+        title_font=dict(color="#1E242B", size=15),
+        margin=dict(l=36, r=24, t=48, b=36),
+    )
+    fig.update_xaxes(showgrid=False, linecolor="#E4E0D8", tickfont=dict(color="#1E242B"), title_font=dict(color="#1E242B"))
+    fig.update_yaxes(gridcolor="#F2EFE9", linecolor="#E4E0D8", tickfont=dict(color="#1E242B"), title_font=dict(color="#1E242B"))
+    return fig
+
+
 def compute_gating_probs(gating: ContextAwareGatingEnsemble, df_row: pd.DataFrame) -> np.ndarray:
     C = gating._context_matrix(df_row)
     logits = C @ gating.gate_weights
@@ -594,9 +609,9 @@ with tab1:
             text=np.round(gate_probs * 100, 1),
             color_discrete_sequence=["#C84B31"],
         )
-        fig_gate.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
-        fig_gate.update_layout(yaxis_range=[0, 105], height=330, plot_bgcolor="white")
-        st.plotly_chart(fig_gate, use_container_width=True)
+        fig_gate.update_traces(texttemplate="%{text:.1f}%", textposition="outside", textfont=dict(color="#1E242B"))
+        fig_gate.update_layout(yaxis_range=[0, 105])
+        st.plotly_chart(style_fig(fig_gate, 330), use_container_width=True)
 
     with g_col2:
         fig_scen = px.histogram(
@@ -606,10 +621,9 @@ with tab1:
             title="Phân phối 300 kịch bản ER-SAA & Ngưỡng đặt hàng ER-DRO",
             color_discrete_sequence=["#5B636B"],
         )
-        fig_scen.add_vline(x=q_ersaa_single, line_dash="dash", line_color="#D97706", annotation_text="ER-SAA")
-        fig_scen.add_vline(x=q_erdro_single, line_dash="solid", line_color="#C84B31", annotation_text="ER-DRO")
-        fig_scen.update_layout(height=330, plot_bgcolor="white")
-        st.plotly_chart(fig_scen, use_container_width=True)
+        fig_scen.add_vline(x=q_ersaa_single, line_dash="dash", line_color="#D97706", annotation_text="ER-SAA", annotation_font_color="#B45309")
+        fig_scen.add_vline(x=q_erdro_single, line_dash="solid", line_color="#C84B31", annotation_text="ER-DRO", annotation_font_color="#C84B31")
+        st.plotly_chart(style_fig(fig_scen, 330), use_container_width=True)
 
 # ==============================================================================
 # TAB 2: INTERACTIVE 3-DAY FIFO INVENTORY SIMULATOR
@@ -737,9 +751,9 @@ with tab3:
             color="Phương pháp",
             color_discrete_sequence=["#9CA3AF", "#6B7280", "#D97706", "#C84B31"],
         )
-        fig_inv.update_traces(textposition="outside")
-        fig_inv.update_layout(showlegend=False, height=360, plot_bgcolor="white")
-        st.plotly_chart(fig_inv, use_container_width=True)
+        fig_inv.update_traces(textposition="outside", textfont=dict(color="#1E242B"))
+        fig_inv.update_layout(showlegend=False)
+        st.plotly_chart(style_fig(fig_inv, 360), use_container_width=True)
 
     with c_right:
         daily = (
@@ -753,14 +767,12 @@ with tab3:
         fig_cov = go.Figure()
         fig_cov.add_trace(go.Scatter(x=daily["visit_date"], y=daily["covered_raw"] * 100, name="Raw Quantile (P10-P90)", line=dict(dash="dot", color="#6B7280")))
         fig_cov.add_trace(go.Scatter(x=daily["visit_date"], y=daily["covered_acqr"] * 100, name="ACQR (Adaptive)", line=dict(width=3, color="#C84B31")))
-        fig_cov.add_hline(y=80, line_dash="dash", line_color="#2E6F40", annotation_text="Mục tiêu 80%")
+        fig_cov.add_hline(y=80, line_dash="dash", line_color="#2E6F40", annotation_text="Mục tiêu 80%", annotation_font_color="#2E6F40")
         fig_cov.update_layout(
             title=f"Độ phủ khoảng dự báo theo ngày (Độ rộng TB: {width_acqr:.1f} khách)",
             yaxis_title="Độ phủ (%)",
-            height=360,
-            plot_bgcolor="white",
         )
-        st.plotly_chart(fig_cov, use_container_width=True)
+        st.plotly_chart(style_fig(fig_cov, 360), use_container_width=True)
 
 # ==============================================================================
 # TAB 4: 829 STORES & SEGMENT DIAGNOSTICS
@@ -825,7 +837,8 @@ with tab4:
     )
     fig_store.add_trace(go.Scatter(x=sdf["visit_date"], y=sdf["visitors"], name="Khách thực tế", mode="lines+markers", line=dict(color="#1E242B")))
     fig_store.add_trace(go.Scatter(x=sdf["visit_date"], y=sdf["pred_gating"], name="Dự báo Context-Gating", line=dict(width=2.5, color="#C84B31")))
-    st.plotly_chart(fig_store.update_layout(title=f"Diễn biến 42 ngày — {pick_store} ({sdf['air_genre_name'].iloc[0]})", height=360, plot_bgcolor="white"), use_container_width=True)
+    fig_store.update_layout(title=f"Diễn biến 42 ngày — {pick_store} ({sdf['air_genre_name'].iloc[0]})")
+    st.plotly_chart(style_fig(fig_store, 360), use_container_width=True)
 
 # ==============================================================================
 # TAB 5: ASSUMPTIONS, LIMITATIONS & SENSITIVITY
