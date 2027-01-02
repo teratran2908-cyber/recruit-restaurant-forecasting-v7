@@ -13,6 +13,7 @@ Supports:
 
 from __future__ import annotations
 
+import gc
 import os
 from typing import Dict, Optional, Tuple
 
@@ -82,10 +83,32 @@ def load_real_recruit_data(
     air_reserve = _read_csv("air_reserve.csv", required=True)
     date_info = _read_csv("date_info.csv", required=True)
 
-    hpg_reserve = _read_csv("hpg_reserve.csv", required=False)
     hpg_store = _read_csv("hpg_store_info.csv", required=False)
     store_rel = _read_csv("store_id_relation.csv", required=False)
     sample_sub = _read_csv("sample_submission.csv", required=False)
+
+    # Read hpg_reserve.csv in chunks and filter immediately to mapped HPG stores to stay <50MB RAM
+    hpg_reserve_filtered = None
+    hpg_mapped_rows = 0
+    if store_rel is not None and len(store_rel) > 0:
+        valid_hpg_ids = set(store_rel["hpg_store_id"].astype(str))
+        chunks = []
+        if uploaded_files and "hpg_reserve.csv" in uploaded_files and uploaded_files["hpg_reserve.csv"] is not None:
+            buf = uploaded_files["hpg_reserve.csv"]
+            buf.seek(0)
+            for ch in pd.read_csv(buf, chunksize=200_000):
+                sub = ch[ch["hpg_store_id"].astype(str).isin(valid_hpg_ids)]
+                if len(sub) > 0:
+                    chunks.append(sub)
+        elif data_dir and os.path.isfile(os.path.join(data_dir, "hpg_reserve.csv")):
+            for ch in pd.read_csv(os.path.join(data_dir, "hpg_reserve.csv"), chunksize=200_000):
+                sub = ch[ch["hpg_store_id"].astype(str).isin(valid_hpg_ids)]
+                if len(sub) > 0:
+                    chunks.append(sub)
+        if chunks:
+            hpg_reserve_filtered = pd.concat(chunks, ignore_index=True)
+        del chunks
+        gc.collect()
 
     air_visit["visit_date"] = pd.to_datetime(air_visit["visit_date"])
     date_info["calendar_date"] = pd.to_datetime(date_info["calendar_date"])
@@ -144,14 +167,16 @@ def load_real_recruit_data(
         res_frames.append(ar)
 
     hpg_mapped_rows = 0
-    if hpg_reserve is not None and store_rel is not None and len(hpg_reserve) > 0 and len(store_rel) > 0:
-        hr = hpg_reserve.merge(store_rel, on="hpg_store_id", how="inner")
+    if hpg_reserve_filtered is not None and store_rel is not None and len(hpg_reserve_filtered) > 0:
+        hr = hpg_reserve_filtered.merge(store_rel, on="hpg_store_id", how="inner")
         hr = hr[hr["air_store_id"].isin(selected_ids)][
             ["air_store_id", "visit_datetime", "reserve_datetime", "reserve_visitors"]
         ].copy()
         hpg_mapped_rows = len(hr)
         if len(hr) > 0:
             res_frames.append(hr)
+        del hpg_reserve_filtered, hr
+        gc.collect()
 
     if res_frames:
         res = pd.concat(res_frames, ignore_index=True)
@@ -190,11 +215,13 @@ def load_real_recruit_data(
         ("air_store_info.csv", air_store),
         ("air_reserve.csv", air_reserve),
         ("date_info.csv", date_info),
-        ("hpg_reserve.csv", hpg_reserve),
+        ("hpg_reserve.csv", True if hpg_mapped_rows > 0 else None),
         ("hpg_store_info.csv", hpg_store),
         ("store_id_relation.csv", store_rel),
         ("sample_submission.csv", sample_sub),
     ] if obj is not None]
+    del air_visit, air_store, air_reserve
+    gc.collect()
 
     meta = {
         "source": f"Real Recruit CSV ({len(files_loaded)}/8 files)",

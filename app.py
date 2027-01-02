@@ -10,6 +10,7 @@ Interactive Streamlit Decision Support System with:
 
 from __future__ import annotations
 
+import gc
 import io
 import json
 import os
@@ -159,7 +160,9 @@ def prepare_synthetic_dataset(n_stores: int, n_days: int, seed: int, walkin_frac
     )
     raw_df = assign_store_tiers_and_profiles(raw_df)
     feat_df = build_features(raw_df)
-    return raw_df, feat_df, meta
+    del raw_df
+    gc.collect()
+    return feat_df, meta
 
 
 @st.cache_resource(show_spinner="Đang huấn luyện mô hình Context-Aware Gating, ACQR & tối ưu ER-DRO...")
@@ -174,7 +177,7 @@ def run_full_pipeline(
     wage_callin: float,
     penalty_under: float,
     cvar_lambda: float,
-    n_scenarios: int = 200,
+    n_scenarios: int = 100,
 ):
     ECON["cu_underage"] = global_cu
     ECON["co_overage"] = global_co
@@ -209,7 +212,7 @@ def run_full_pipeline(
 
     scen_te = build_heteroscedastic_ersaa_scenarios(
         calib_df, test_df, y_hat_cal, y_hat_te, n_scenarios=n_scenarios
-    )
+    ).astype(np.float32)
 
     # Vectorized 42-day evaluation (scales cleanly to 829 stores / ~34,000 rows)
     if use_genre_economics and "unit_price" in test_acqr.columns:
@@ -283,13 +286,15 @@ def run_full_pipeline(
     test_acqr["cost_staff_naive"] = c_staff_naive
     test_acqr["cost_staff_v7"] = c_staff_v7
 
+    calib_compact = calib_df.tail(5000).copy()
+    del train_df, calib_df, test_df, scen_te, scen_sorted
+    gc.collect()
+
     return {
-        "train_df": train_df,
-        "calib_df": calib_df,
+        "calib_df": calib_compact,
         "test_df": test_acqr,
         "gating": gating,
         "q_models": q_models,
-        "scen_te": scen_te,
         "inv_costs": inv_costs,
         "staff_costs": staff_costs,
         "crit_fractile": global_crit,
@@ -480,7 +485,7 @@ if data_mode == "Kết quả xuất từ Notebook (app_data.csv)":
         }
     else:
         st.sidebar.info("Chưa có app_data.csv. Đang hiển thị bộ mô phỏng 829 quán.")
-        raw_df, feat_df, data_meta = prepare_synthetic_dataset(829, 240, 42, 0.35)
+        raw_df, feat_df, data_meta = None, *prepare_synthetic_dataset(829, 180, 42, 0.35)
 
 elif data_mode == "Dữ liệu Recruit thật (Tất cả 8 file CSV)":
     st.sidebar.caption("Chọn cùng lúc tối đa 8 file CSV (hoặc 1 file .zip) — dữ liệu sẽ được lưu lại để không cần upload lại khi F5.")
@@ -525,7 +530,7 @@ elif data_mode == "Dữ liệu Recruit thật (Tất cả 8 file CSV)":
             else:
                 missing = [f for f in CORE_CSV_FILES if f not in uploaded]
                 st.sidebar.warning(f"Còn thiếu file bắt buộc: {', '.join(missing)}. Đang chạy tạm bộ mô phỏng 829 quán.")
-                raw_df, feat_df, data_meta = prepare_synthetic_dataset(829, 240, 42, 0.35)
+                raw_df, feat_df, data_meta = None, *prepare_synthetic_dataset(829, 180, 42, 0.35)
         elif has_cached_upload:
             raw_df = pd.read_pickle(cache_panel_path, compression="gzip")
             with open(cache_meta_path, "r", encoding="utf-8") as mf:
@@ -539,13 +544,13 @@ elif data_mode == "Dữ liệu Recruit thật (Tất cả 8 file CSV)":
                 st.rerun()
         else:
             st.sidebar.info("Chọn 1 lần các file CSV (tối thiểu 4 file Air cốt lõi) để chạy dữ liệu thật. Đang hiển thị tạm bộ mô phỏng 829 quán.")
-            raw_df, feat_df, data_meta = prepare_synthetic_dataset(829, 240, 42, 0.35)
+            raw_df, feat_df, data_meta = None, *prepare_synthetic_dataset(829, 180, 42, 0.35)
 else:
     sim_stores = st.sidebar.slider("Số nhà hàng mô phỏng", 45, 829, 829, 45)
-    sim_days = st.sidebar.slider("Số ngày lịch sử mỗi quán", 160, 460, 240, 20)
+    sim_days = st.sidebar.slider("Số ngày lịch sử mỗi quán", 160, 360, 180, 20)
     walkin_frac = st.sidebar.slider("Tỷ lệ quán vãng lai (0 đặt trước)", 0.0, 0.7, 0.35, 0.05)
     sim_seed = st.sidebar.number_input("Random Seed", min_value=1, max_value=9999, value=42)
-    raw_df, feat_df, data_meta = prepare_synthetic_dataset(sim_stores, sim_days, int(sim_seed), walkin_frac)
+    raw_df, feat_df, data_meta = None, *prepare_synthetic_dataset(sim_stores, sim_days, int(sim_seed), walkin_frac)
 
 st.sidebar.markdown("---")
 st.sidebar.subheader("Giả định Kinh tế & Quy mô quán")
@@ -768,7 +773,8 @@ with tab1:
                 color_discrete_sequence=["#C84B31"],
             )
             fig_gate.update_traces(texttemplate="%{text:.1f}%", textposition="outside", textfont=dict(color="#1E242B"))
-            fig_gate.update_layout(yaxis_range=[0, 112], bargap=0.28)
+            y_gate_max = min(105.0, max(45.0, float(np.max(gate_probs * 100)) * 1.28))
+            fig_gate.update_layout(yaxis_range=[0, y_gate_max], bargap=0.28)
             st.plotly_chart(style_fig(fig_gate, 320, show_legend=False), use_container_width=True, config=PLOT_CFG)
 
     with g_col2:
@@ -776,23 +782,32 @@ with tab1:
             st.markdown("**Phân phối 300 kịch bản nhu cầu & Ngưỡng đặt hàng**")
             st.caption("Đường đứt: ER-SAA (kỳ vọng) · Đường liền: ER-DRO (bảo vệ rủi ro đuôi).")
             scen_dishes = scen_single * eff_rate
-            counts, edges = np.histogram(scen_dishes, bins=24)
+            p2, p98 = np.percentile(scen_dishes, [2, 98])
+            scen_trimmed = scen_dishes[(scen_dishes >= p2) & (scen_dishes <= p98)]
+            counts, edges = np.histogram(scen_trimmed if len(scen_trimmed) > 5 else scen_dishes, bins=18)
             centers = 0.5 * (edges[:-1] + edges[1:])
             max_y = float(counts.max()) if len(counts) else 10.0
+            x_lo = max(0.0, min(float(p2), q_ersaa_single, q_erdro_single) * 0.88)
+            x_hi = max(float(p98), q_ersaa_single, q_erdro_single) * 1.08
 
             fig_scen = go.Figure()
             fig_scen.add_trace(go.Bar(x=centers, y=counts, name="Kịch bản nhu cầu", marker_color="#6B7280", opacity=0.82))
             fig_scen.add_trace(go.Scatter(
-                x=[q_ersaa_single, q_ersaa_single], y=[0, max_y * 1.05],
+                x=[q_ersaa_single, q_ersaa_single], y=[0, max_y * 1.08],
                 mode="lines", name=f"ER-SAA: {q_ersaa_single:.0f} suất",
                 line=dict(color="#D97706", width=2.5, dash="dash"),
             ))
             fig_scen.add_trace(go.Scatter(
-                x=[q_erdro_single, q_erdro_single], y=[0, max_y * 1.05],
+                x=[q_erdro_single, q_erdro_single], y=[0, max_y * 1.08],
                 mode="lines", name=f"ER-DRO: {q_erdro_single:.0f} suất",
                 line=dict(color="#C84B31", width=3),
             ))
-            fig_scen.update_layout(xaxis_title="Nhu cầu món chính (suất)", yaxis_title="Số kịch bản", bargap=0.06)
+            fig_scen.update_layout(
+                xaxis_title="Nhu cầu món chính (suất)",
+                yaxis_title="Số kịch bản",
+                xaxis_range=[x_lo, x_hi],
+                bargap=0.06,
+            )
             st.plotly_chart(style_fig(fig_scen, 320, show_legend=True), use_container_width=True, config=PLOT_CFG)
 
     # Actionable Recommendation Panel
@@ -968,7 +983,9 @@ with tab3:
                 color_discrete_sequence=["#9CA3AF", "#6B7280", "#D97706", "#C84B31"],
             )
             fig_inv.update_traces(textposition="outside", textfont=dict(color="#1E242B"))
-            fig_inv.update_layout(yaxis_range=[0, max(inv_df["Chi phí (Triệu VND)"]) * 1.15], bargap=0.3)
+            c_min = float(inv_df["Chi phí (Triệu VND)"].min())
+            c_max = float(inv_df["Chi phí (Triệu VND)"].max())
+            fig_inv.update_layout(yaxis_range=[max(0.0, c_min * 0.80), c_max * 1.08], bargap=0.3)
             st.plotly_chart(style_fig(fig_inv, 340, show_legend=False), use_container_width=True, config=PLOT_CFG)
 
     with c_right:
@@ -987,7 +1004,9 @@ with tab3:
             fig_cov.add_trace(go.Scatter(x=daily["visit_date"], y=daily["covered_raw"] * 100, name="Raw Quantile (P10-P90)", line=dict(dash="dot", color="#6B7280")))
             fig_cov.add_trace(go.Scatter(x=daily["visit_date"], y=daily["covered_acqr"] * 100, name="ACQR (Adaptive)", line=dict(width=3, color="#C84B31")))
             fig_cov.add_trace(go.Scatter(x=[daily["visit_date"].min(), daily["visit_date"].max()], y=[80, 80], name="Mục tiêu 80%", line=dict(dash="dash", color="#2E6F40", width=1.8)))
-            fig_cov.update_layout(yaxis_title="Độ phủ (%)", yaxis_range=[40, 102])
+            cov_min = min(float(daily["covered_raw"].min()), float(daily["covered_acqr"].min())) * 100.0
+            cov_max = max(float(daily["covered_raw"].max()), float(daily["covered_acqr"].max())) * 100.0
+            fig_cov.update_layout(yaxis_title="Độ phủ (%)", yaxis_range=[max(40.0, cov_min - 4.0), min(100.0, cov_max + 4.0)])
             st.plotly_chart(style_fig(fig_cov, 340, show_legend=True), use_container_width=True, config=PLOT_CFG)
 
 # ==============================================================================
